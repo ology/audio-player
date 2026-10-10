@@ -2,7 +2,7 @@
 
 =head1 NAME
 
-audio-player5
+audio-player7
 
 =head1 DESCRIPTION
 
@@ -10,34 +10,35 @@ Please see the C<README.md> file in this distribution.
 
 =cut
 
-use Mojolicious::Lite -signatures;
+use v5.40;
 
-use Data::Dumper::Compact qw(ddc);
+use Mojolicious::Lite -signatures;
+# use Data::Dumper::Compact qw(ddc);
 use Encoding::FixLatin qw(fix_latin);
 use File::Find::Rule ();
-use List::SomeUtils qw(all first_index uniq);
-use Mojo::File;
+use List::Util qw(first uniq);
+use Mojo::File qw(path);
 use Mojo::JSON qw(encode_json);
 use Mojo::Util qw(url_unescape);
 use Net::Ping ();
 use Number::Format ();
 use Statistics::R ();
 use Storable qw(retrieve store);
-use Text::Unidecode qw(unidecode);
-use Try::Tiny qw(try catch);
 use WebService::LastFM::TrackInfo ();
 use YAML::XS qw(LoadFile);
 
-use constant RATES    => (0 .. 5); #qw(None Bad Poor Fair Good Best);
-use constant TYPES    => qr/\.(?:flac|m4a|mp3|ogg|wav)$/i; # Tracks of interest
-use constant TRACKS   => app->moniker . '.dat'; # The tracks file
-use constant ADVANCE  => 'advance_track.dat';
-use constant DUMPOPTS => { max_width => 128 }; # for ddc()
-use constant FREQ     => 'frequency.png'; # relative to public/
-use constant LOCAL    => '127.0.0.1';
-use constant NETWORK  => '192.168.99.50';
-use constant WIDTH   => 1600;
-use constant HEIGHT  => 300;
+use constant RATES => (0 .. 5); #qw(None Bad Poor Fair Good Best);
+
+use constant {
+  TYPES   => qr/\.(?:flac|m4a|mp3|ogg|wav)$/i, # Tracks of interest
+  TRACKS  => app->moniker . '.dat',            # The tracks file
+  ADVANCE => 'advance_track.dat',              # for remote control
+  FREQ    => 'frequency.png',                  # relative to public/
+  LOCAL   => '127.0.0.1',                      # where are we?
+  NETWORK => '192.168.99.50',                  # where are we?
+  WIDTH   => 1600,                             # R chart dimension
+  HEIGHT  => 300,                              # R chart dimension
+};
 
 my $config = -e 'config.yml' ? LoadFile('config.yml') : {};
 
@@ -60,14 +61,12 @@ Handle cases like:
 
 =cut
 
-my $track_name_fn = sub {
-  my ($trk) = @_;
-
-  my @parts = split /\//, $trk;
-  my $name = $parts[-1];
-  my $album = $parts[-2];
-  my $artist = $parts[-3]; # but not always
-  my $types = TYPES;
+my sub track_name_fn ($trk) {
+  my @parts  = split m{/}, $trk;
+  my $name   = $parts[-1] // '';
+  my $album  = $parts[-2] // '';
+  my $artist = $parts[-3] // ''; # but not always
+  my $types  = TYPES;
 
   $name =~ s/^(?:\d{1,2}-)?\d{1,2}\s+(.*?)/$1/;                 # disc-track number
   $name =~ s/(.*?)-\d+\.mp3$/$1/;                               # reencoded mp3
@@ -97,7 +96,7 @@ my $track_name_fn = sub {
   }
 
   return $name, $artist, $album;
-};
+}
 
 =head1 ROUTES
 
@@ -138,9 +137,7 @@ get '/' => sub ($c) {
   my $audio = {}; # Bucket for all tracks
   my $match = []; # Bucket for all query matches
   my $genre = {}; # Bucket for all artist genres
-  my $tags  = []; # Bucket for all artist genre tags
 
-  my $track_info;  # discovered track details
   my $track_image; # track/album cover art
   my $freq_image;  # frequency analysis
 
@@ -161,9 +158,7 @@ get '/' => sub ($c) {
   }
 
   # Load the artist genres list
-  if (-e $ARTIST) {
-    $genre = retrieve($ARTIST);
-  }
+  $genre = _load($ARTIST);
 
   if (keys %$audio) {
     if ($query) {
@@ -191,7 +186,7 @@ get '/' => sub ($c) {
         if ($is_genre) {
           my $trk = $audio->{$key}{track};
 
-          my ($trk_name, $artist_name) = $track_name_fn->($trk);
+          my ($trk_name, $artist_name) = track_name_fn($trk);
 
           push @$match, $key
             if grep { $artist_name eq $_ } @artists;
@@ -207,7 +202,7 @@ get '/' => sub ($c) {
       for my $n (@$match) {
         $tracks{ $audio->{$n}{track} } = $n;
       }
-      $match = [ map { $tracks{$_} } sort { $a cmp $b } keys %tracks ];
+      $match = [ map { $tracks{$_} } sort keys %tracks ];
 
       $current = _get_current($match, $current, $shuffle, $noinc);
     }
@@ -252,7 +247,7 @@ get '/' => sub ($c) {
 
   if (
     ($c->remote_addr eq LOCAL || $c->remote_addr eq NETWORK)
-    && ($track =~ /\.mp3$/i || $track =~ /\.wav$/i)
+    && $track =~ /\.(?:mp3|wav)$/i
   ) {
     my $freq_file = 'public/' . FREQ;
     my $tune = "public$track";
@@ -279,16 +274,16 @@ get '/' => sub ($c) {
         #warn __PACKAGE__,' L',__LINE__,' ',,"Peak: $peak\n";
         #warn __PACKAGE__,' L',__LINE__,' ',,"P: $peak, D: $density\n";
     }
-    catch {
-        warn "Can't read audio with R: $_\n";
-    };
+    catch ($e) {
+        warn "Can't read audio with R: $e\n";
+    }
 
     $freq_image = '/' . FREQ if -e $freq_file;
   }
 
   # Parse the track name and find an image
   if ($track) {
-    ($name, $artist, $album) = $track_name_fn->($track);
+    ($name, $artist, $album) = track_name_fn($track);
 
     # translating punctuation helps!
     $album =~ s/^(.*?[^_ ])_ (.+)$/$1: $2/g;
@@ -297,8 +292,6 @@ get '/' => sub ($c) {
     $name  =~ s/^(.*?[^_])_$/$1?/g;
     $album =~ s/^(.*?[a-zA-Z])_([a-zA-Z].*)$/$1\/$2/g;
     $name  =~ s/^(.*?[a-zA-Z])_([a-zA-Z].*)$/$1\/$2/g;
-
-    my $artist_genres = '';
 
     my $info = {}; # track information
 
@@ -311,7 +304,10 @@ get '/' => sub ($c) {
       # Find an image
       try {
         $info = $w->fetch(artist => $artist, track => $name);
-      };
+      }
+      catch ($e) {
+        app->log->warn("Last.fm track lookup failed: $e");
+      }
       $track_image = _get_image($info->{track}{album});
       unless ($track_image) {
         $w = WebService::LastFM::TrackInfo->new(
@@ -320,22 +316,21 @@ get '/' => sub ($c) {
         );
         try {
           $info = $w->fetch(artist => $artist, album => $album);
-        };
+        }
+        catch ($e) {
+          app->log->warn("Last.fm album lookup failed: $e");
+        }
         $track_image = _get_image($info->{album});
       }
     }
-
-    $track_info->{artist_genres} = $artist_genres;
   }
 
   my @tags = $artist && $genre->{$artist} ? $genre->{$artist}->@* : ();
 
-  my $text = '';
-  my $text_file = "public/$track.txt";
+  my $text      = '';
+  my $text_file = path("public/$track.txt");
   if (-e $text_file) {
-    $text_file = Mojo::File->new($text_file);
-    $text = $text_file->slurp;
-    $text =~ s/\n/<br>/g;
+    $text = $text_file->slurp =~ s/\n/<br>/gr;
   }
 
   store [ $track, $track_image ], $config->{PLAYING};
@@ -402,63 +397,35 @@ C<undef> and blowing up the caller.
 =cut
 
 sub _load ($path) {
-  return -e $path ? retrieve($path) : {};
+  return defined $path && -e $path ? retrieve($path) : {};
 }
 
-sub _log10 { return log(shift)/log(10) }
-
 sub _get_image ($data) {
-  return undef unless $data->{image} && $data->{image}->@*;
+  return unless $data->{image} && $data->{image}->@*;
 
-  my $image;
+  my $item = first { $_->{size} eq 'extralarge' && $_->{'#text'} } $data->{image}->@*;
 
-  for my $item ($data->{image}->@*) {
-    if ($item->{size} eq 'extralarge' && $item->{'#text'}) {
-      $image = $item->{'#text'};
-      last;
-    }
-  }
-
-  return $image;
+  return $item ? $item->{'#text'} : ();
 }
 
 sub _get_current ($match, $current, $shuffle, $noinc) {
   # If shuffling, get a random member of the matches,
   # otherwise increment, unless we are told not to
-  if ($shuffle && !$noinc) {
-    $current = $match->[int rand @$match];
-  }
-  else {
-    # Find the index of the current item in the search results
-    my $idx = first_index { $_ == $current } @$match;
-    $idx = 0 if $idx == -1;
+  return $match->[ int rand @$match ] if $shuffle && !$noinc;
 
-    # To increment, or not to increment...
-    if ($noinc) {
-      $current = $match->[$idx];
-    }
-    else {
-      $current = $match->[$idx + 1];
-    }
-  }
+  # Find the index of the current item in the search results
+  my ($idx) = grep { $match->[$_] == $current } 0 .. $match->$#*;
+  $idx //= 0;
 
-  return $current;
+  # To increment, or not to increment...
+  return $match->[ $noinc ? $idx : $idx + 1 ];
 }
 
 sub _in_rate_range ($op, $rate, $track_rating) {
-  my $in_range = 0;
-
-  if ($op eq '<') {
-    $in_range++ if $track_rating < $rate;
-  }
-  elsif ($op eq '=') {
-    $in_range++ if $track_rating == $rate;
-  }
-  elsif ($op eq '>') {
-    $in_range++ if $track_rating > $rate;
-  }
-
-  return $in_range;
+  return $op eq '<' ? $track_rating <  $rate
+       : $op eq '=' ? $track_rating == $rate
+       : $op eq '>' ? $track_rating >  $rate
+       :              false;
 }
 
 
@@ -473,14 +440,8 @@ Name: C<refresh>
 
 get '/refresh' => sub ($c) {
   # If a previous track exists, use its rating
-  my $old = {};
-  my %rated;
-  if (-e TRACKS) {
-    $old = retrieve(TRACKS);
-    for my $n (keys %$old) {
-      $rated{ $old->{$n}{track} } = $old->{$n}{rating};
-    }
-  }
+  my $old   = _load(TRACKS);
+  my %rated = map { $_->{track} => $_->{rating} } values %$old;
 
   # Process the filenames
   my $audio = {};
@@ -489,31 +450,23 @@ get '/refresh' => sub ($c) {
     ->not($rule->new->name(qr/^\./)) # no dot files please
     ->name(TYPES)
     ->in("public/$config->{PATH}");
-  my $n = 0;
-  for my $file (@files) {
-    # Make the name relative to /
-    $file =~ s/^public//;
-    # Make sure the name is properly displayable
-    $file = fix_latin($file);
+  for my ($n, $file) (indexed @files) {
+    # Make the name relative to /, and make sure it is properly displayable
+    my $track = fix_latin($file =~ s/^public//r);
 
-    # Find the file rating
-    my $rating = exists $rated{$file} ? $rated{$file} : 0;
-
-    # Add an entry to the audio list
-    $audio->{$n} = { track => $file, rating => $rating };
-
-    $n++;
+    # Add an entry to the audio list, keeping any previous rating
+    $audio->{$n} = { track => $track, rating => $rated{$track} // 0 };
   }
 
   # Save the files to disk
   store $audio, TRACKS;
 
-  my $total = keys(%$audio) - keys(%$old);
-  app->log->info("Added $total tracks");
+  my $added = keys(%$audio) - keys(%$old);
+  app->log->info("Added $added tracks");
 
   $c->flash(message => 'Saved track list file');
 
-  $c->redirect_to($c->url_for('index'));
+  $c->redirect_to('index');
 } => 'refresh';
 
 
@@ -555,27 +508,23 @@ post '/tag_it' => sub ($c) {
   my $track = $c->param('current');
   my $tag   = $c->param('tag');
   my $artists = _load($ARTIST);
-  my $message = 'Failed to tag artist!';
 
-  my @parts = split /\//, $track;
-  my $artist_name = $parts[-3]; # but not always
+  my $artist_name = (split m{/}, $track)[-3]; # but not always
 
-  my @tags = split /\s*[,;|]+\s*/, $tag;
+  my @tags = split /\s*[,;|]+\s*/, $tag // '';
 
   my @temp_tags;
   for my $t (($artists->{$artist_name} // [])->@*) {
     push @temp_tags, $t unless grep { $_ eq "-$t" } @tags;
   }
 
-  push @temp_tags, $_
-    for grep { !/^-/ } @tags;
+  push @temp_tags, grep { !/^-/ } @tags;
 
   $artists->{$artist_name} = [ uniq @temp_tags ];
 
   store $artists, $ARTIST;
-  $message = "Tagged artist $artist_name with $tag";
 
-  $c->render(text => $message);
+  $c->render(text => "Tagged artist $artist_name with $tag");
 } => 'tag_it';
 
 
@@ -595,7 +544,7 @@ get '/purge' => sub ($c) {
 
   for my $n (keys %$audio) {
     $i++;
-    my $track = Mojo::File->new("public$audio->{$n}{track}");
+    my $track = path("public$audio->{$n}{track}");
     unless (-e $track) {
       app->log->info("$i. REMOVE INDEX: $n $track");
       delete $audio->{$n};
@@ -618,7 +567,7 @@ get '/purge' => sub ($c) {
   app->log->info("Purged $total tracks");
   $c->flash(message => "Purged $total tracks");
 
-  $c->redirect_to($c->url_for('refresh'));
+  $c->redirect_to('refresh');
 } => 'purge';
 
 
@@ -635,14 +584,14 @@ get '/stats' => sub ($c) {
 
   my ($total, $rated, $rate, $by_genre) = (0, 0, {}, {});
 
-  for my $key (keys %$audio) {
-    my $r = $audio->{$key}{rating};
+  for my $entry (values %$audio) {
+    my $r = $entry->{rating} // 0;
     $rated++ if $r;
     $rate->{$r}++;
     $total++;
 
-    my @parts = split /\//, $audio->{$key}{track};
-    $by_genre->{ $parts[2] }++ if $audio->{$key}{rating};
+    my $dir = ( split m{/}, $entry->{track} )[2];
+    $by_genre->{$dir}++ if $r;
   }
 
   $c->render(
@@ -679,11 +628,9 @@ Name: C<advance_track>
 =cut
 
 get '/advance_track' => sub ($c) {
-  my $action = $c->param('action');
+  my $action = $c->param('action') // '';
   my $message;
-  unless (-e ADVANCE) {
-    store [0], ADVANCE;
-  }
+  store [0], ADVANCE unless -e ADVANCE;
   if ($action eq 'set') {
     store [1], ADVANCE;
     $message = $action;
@@ -693,7 +640,7 @@ get '/advance_track' => sub ($c) {
     store [0], ADVANCE;
     $message = $advance->[0];
   }
-  return $c->render(text => $message);
+  $c->render(text => $message);
 } => 'advance_track';
 
 
