@@ -1121,9 +1121,6 @@ if ('mediaSession' in navigator) {
 % # Hide the playback warning
   $('#warning').hide();
 
-% # Disable the rating radios // delete me
-$('input[name=rating]').attr('disabled', true); // delete me
-
 % # Configure the audio element
   $('#myAudio').focus();
   $('#myAudio').on('error', function() {
@@ -1145,7 +1142,6 @@ $('input[name=rating]').attr('disabled', true); // delete me
   });
   $('#myAudio').on('playing', function() {
     console.log('Playing: ' + <%= $current %>);
-    $('input[name=rating]').attr('disabled', false); // delete me
   });
   $('#myAudio').on('ended', function() {
     console.log('...Ended');
