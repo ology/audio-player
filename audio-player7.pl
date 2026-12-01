@@ -24,7 +24,6 @@ use Net::Ping ();
 use Number::Format ();
 use Statistics::R ();
 use Storable qw(retrieve store);
-use WebService::LastFM::TrackInfo ();
 use YAML::XS qw(LoadFile);
 
 use constant RATES => (0 .. 5); #qw(None Bad Poor Fair Good Best);
@@ -279,50 +278,6 @@ get '/' => sub ($c) {
     }
 
     $freq_image = '/' . FREQ if -e $freq_file;
-  }
-
-  # Parse the track name and find an image
-  if ($track) {
-    ($name, $artist, $album) = track_name_fn($track);
-
-    # translating punctuation helps!
-    $album =~ s/^(.*?[^_ ])_ (.+)$/$1: $2/g;
-    $name  =~ s/^(.*?[^_ ])_ (.+)$/$1: $2/g;
-    $album =~ s/^(.*?[^_])_$/$1?/g;
-    $name  =~ s/^(.*?[^_])_$/$1?/g;
-    $album =~ s/^(.*?[a-zA-Z])_([a-zA-Z].*)$/$1\/$2/g;
-    $name  =~ s/^(.*?[a-zA-Z])_([a-zA-Z].*)$/$1\/$2/g;
-
-    my $info = {}; # track information
-
-    my $ping = Net::Ping->new('tcp', 2);
-    $ping->port_number(scalar(getservbyname('http', 'tcp')));
-    my $ip = '130.211.19.189';
-    my $is_alive = $ping->ping($ip);
-    if ($config->{API_KEY} && $is_alive) {
-      my $w = WebService::LastFM::TrackInfo->new(api_key => $config->{API_KEY});
-      # Find an image
-      try {
-        $info = $w->fetch(artist => $artist, track => $name);
-      }
-      catch ($e) {
-        app->log->warn("Last.fm track lookup failed: $e");
-      }
-      $track_image = _get_image($info->{track}{album});
-      unless ($track_image) {
-        $w = WebService::LastFM::TrackInfo->new(
-          api_key => $config->{API_KEY},
-          method  => 'album',
-        );
-        try {
-          $info = $w->fetch(artist => $artist, album => $album);
-        }
-        catch ($e) {
-          app->log->warn("Last.fm album lookup failed: $e");
-        }
-        $track_image = _get_image($info->{album});
-      }
-    }
   }
 
   my @tags = $artist && $genre->{$artist} ? $genre->{$artist}->@* : ();
