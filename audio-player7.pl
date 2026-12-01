@@ -236,6 +236,7 @@ get '/' => sub ($c) {
   if (keys %$audio && $current >= 0) {
     $track  = $audio->{$current}{track};
     $rating = $audio->{$current}{rating};
+    ($name, $artist, $album) = track_name_fn($track);
   }
   app->log->info("Track: $current $track");
 
@@ -290,7 +291,8 @@ get '/' => sub ($c) {
 
   store [ $track, $track_image ], $config->{PLAYING};
 
-  my $track_js = _js_string($track);
+  my $track_js  = _js_string($track);
+  my $artist_js = _js_string($artist);
 
   $c->render(
     template    => 'index',
@@ -303,6 +305,7 @@ get '/' => sub ($c) {
     track_image => $track_image,
     freq_image  => $freq_image,
     artist      => $artist || '',
+    artist_js   => $artist_js,
     rating      => $rating,
     autoplay    => $autoplay,
     autoadvance => $autoadvance,
@@ -1023,7 +1026,7 @@ if ('mediaSession' in navigator) {
       }
       else if (e.key === 'i' || e.key === 'I') {
         // Put artist into search = i
-        $('#query').val("<%= $artist %>");
+        $('#query').val(<%== $artist_js %>);
       }
       else if (e.which >= 48 && e.which <= 53) {
         // Track rating = 0-5
